@@ -1,0 +1,30 @@
+# ---- Backend (Maven / Spring Boot) ----
+backend/target/
+backend/.mvn/wrapper/maven-wrapper.jar
+*.log
+
+# ---- Frontend (Vite / React) ----
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.local
+frontend/.env.*.local
+
+# ---- Local tooling (portable Redis binaries, etc.) ----
+tools/
+
+# ---- Release staging output (scripts/build-release.ps1) ----
+release/
+
+# ---- Secrets / local environment ----
+.env
+.env.local
+*.env.local
+*.pem
+
+# ---- IDE / OS ----
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

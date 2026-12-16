@@ -1,0 +1,330 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import Alert from '../components/Alert.jsx';
+import {
+  announceNotificationsChanged,
+  fetchNotifications,
+  fetchUnreadCount,
+  markAllNotificationsRead,
+  markNotificationRead,
+} from '../services/notificationService.js';
+import { getErrorMessage } from '../utils/apiError.js';
+import { formatDateTime } from '../utils/format.js';
+
+const PAGE_SIZE = 10;
+
+const FILTERS = [
+  { value: 'all', label: 'All' },
+  { value: 'unread', label: 'Unread' },
+];
+
+const CATEGORY_LABELS = {
+  ACCOUNT: 'Account',
+  APPOINTMENT: 'Appointment',
+  TOKEN: 'Token',
+  QUEUE: 'Queue',
+  CONSULTATION: 'Consultation',
+  SERVICE: 'Service',
+};
+
+const CATEGORY_PILL_CLASS = {
+  ACCOUNT: 'pill--info',
+  APPOINTMENT: 'pill--info',
+  TOKEN: 'pill--teal',
+  QUEUE: 'pill--warn',
+  CONSULTATION: 'pill--ok',
+  SERVICE: 'pill--teal',
+};
+
+function safeInternalLink(link) {
+  return typeof link === 'string' && link.startsWith('/') && !link.startsWith('//');
+}
+
+export default function NotificationsPage() {
+  const navigate = useNavigate();
+  const [filter, setFilter] = useState('all');
+  const [page, setPage] = useState(0);
+  const [pageData, setPageData] = useState(null);
+  const [unread, setUnread] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [busyId, setBusyId] = useState(null);
+  const [markAllBusy, setMarkAllBusy] = useState(false);
+  const requestSeq = useRef(0);
+
+  const loadNotifications = useCallback(async () => {
+    const seq = requestSeq.current + 1;
+    requestSeq.current = seq;
+    setLoading(true);
+    setError('');
+    try {
+      const [data, unreadCount] = await Promise.all([
+        fetchNotifications({ filter, page, size: PAGE_SIZE }),
+        fetchUnreadCount(),
+      ]);
+      if (seq !== requestSeq.current) {
+        return;
+      }
+      if (data.content.length === 0 && page > 0) {
+        setPage(data.totalPages > 0 ? Math.min(page - 1, data.totalPages - 1) : 0);
+        return;
+      }
+      setPageData(data);
+      setUnread(unreadCount);
+    } catch (err) {
+      if (seq === requestSeq.current) {
+        setError(getErrorMessage(err, 'Unable to load your notifications.'));
+      }
+    } finally {
+      if (seq === requestSeq.current) {
+        setLoading(false);
+      }
+    }
+  }, [filter, page]);
+
+  useEffect(() => {
+    loadNotifications();
+  }, [loadNotifications]);
+
+  const handleFilterChange = (nextFilter) => {
+    if (nextFilter === filter) {
+      return;
+    }
+    setFilter(nextFilter);
+    setPage(0);
+    setNotice('');
+    setActionError('');
+  };
+
+  const handleMarkRead = async (notification) => {
+    setNotice('');
+    setActionError('');
+    setBusyId(notification.id);
+    try {
+      await markNotificationRead(notification.id);
+      setNotice(`Marked “${notification.title}” as read.`);
+      announceNotificationsChanged();
+      await loadNotifications();
+    } catch (err) {
+      setActionError(getErrorMessage(err, 'Unable to mark the notification as read.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    setNotice('');
+    setActionError('');
+    setMarkAllBusy(true);
+    try {
+      const result = await markAllNotificationsRead();
+      setNotice(
+        result.updated > 0
+          ? `Marked ${result.updated} notification${result.updated === 1 ? '' : 's'} as read.`
+          : 'All notifications were already read.',
+      );
+      announceNotificationsChanged();
+      if (filter === 'unread' && page > 0) {
+        setPage(0);
+      } else {
+        await loadNotifications();
+      }
+    } catch (err) {
+      setActionError(getErrorMessage(err, 'Unable to mark all notifications as read.'));
+    } finally {
+      setMarkAllBusy(false);
+    }
+  };
+
+  const handleOpen = async (notification) => {
+    setNotice('');
+    setActionError('');
+    if (!notification.read) {
+      setBusyId(notification.id);
+      try {
+        await markNotificationRead(notification.id);
+        announceNotificationsChanged();
+      } catch {
+        // Navigation still proceeds; the inbox refreshes when the user returns.
+      } finally {
+        setBusyId(null);
+      }
+    }
+    navigate(notification.link);
+  };
+
+  const notifications = pageData?.content || [];
+  const hasUnread = unread > 0;
+
+  return (
+    <section className="stack">
+      <header className="page-head">
+        <p className="eyebrow">Updates</p>
+        <h1>Notifications</h1>
+        <p className="page-head__subtitle">
+          Appointment confirmations, token check-ins, queue calls and reminders addressed to your
+          account. Every update here was generated by a real booking, token or queue event.
+        </p>
+      </header>
+
+      <div className="card">
+        <div className="card__header card__header--row">
+          <div>
+            <h2 className="card__title">Your inbox</h2>
+            <p className="card__subtitle">
+              {hasUnread
+                ? `${unread} unread notification${unread === 1 ? '' : 's'} · newest first.`
+                : 'No unread notifications · newest first.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={handleMarkAllRead}
+            disabled={markAllBusy || loading || !hasUnread}
+          >
+            {markAllBusy ? 'Marking…' : 'Mark all as read'}
+          </button>
+        </div>
+
+        <div className="segmented" role="group" aria-label="Notification filter">
+          {FILTERS.map((item) => (
+            <button
+              key={item.value}
+              type="button"
+              className={`segmented__btn${filter === item.value ? ' segmented__btn--active' : ''}`}
+              onClick={() => handleFilterChange(item.value)}
+              aria-pressed={filter === item.value}
+            >
+              {item.value === 'unread' && hasUnread ? `${item.label} (${unread})` : item.label}
+            </button>
+          ))}
+        </div>
+
+        <Alert type="success">{notice}</Alert>
+        <Alert type="error">{actionError}</Alert>
+
+        {loading && (
+          <div className="loading-row" role="status">
+            <span className="spinner" aria-hidden="true" />
+            <span>Loading your notifications…</span>
+          </div>
+        )}
+
+        {!loading && error && (
+          <div className="stack-sm">
+            <Alert type="error">{error}</Alert>
+            <div>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={loadNotifications}>
+                Try again
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!loading && !error && notifications.length === 0 && (
+          <p className="empty-state">
+            {filter === 'unread'
+              ? 'No unread notifications. You are all caught up.'
+              : 'No notifications yet. Book an appointment, check in for a token or join a queue and updates will appear here.'}
+          </p>
+        )}
+
+        {!loading && !error && notifications.length > 0 && (
+          <div className="notification-list">
+            {notifications.map((notification) => {
+              const busy = busyId === notification.id;
+              const canOpen = safeInternalLink(notification.link);
+              const categoryLabel = CATEGORY_LABELS[notification.category] || notification.category;
+              const categoryClass = CATEGORY_PILL_CLASS[notification.category] || 'pill--info';
+
+              return (
+                <article
+                  key={notification.id}
+                  className={`notification-item${notification.read ? '' : ' notification-item--unread'}`}
+                >
+                  <div className="notification-item__head">
+                    <div className="notification-item__tags">
+                      {!notification.read && (
+                        <span className="notification-item__dot" aria-hidden="true" />
+                      )}
+                      <span className={`pill ${categoryClass}`}>
+                        {String(categoryLabel).toUpperCase()}
+                      </span>
+                      <span className="action-chip">{notification.type}</span>
+                      {!notification.read && <span className="sr-only">Unread</span>}
+                    </div>
+                    <span className="notification-item__time">
+                      {formatDateTime(notification.createdAt)}
+                    </span>
+                  </div>
+
+                  <h3 className="notification-item__title">{notification.title}</h3>
+                  <p className="notification-item__message">{notification.message}</p>
+
+                  <p className="notification-item__meta">
+                    {notification.read && notification.readAt
+                      ? `Read ${formatDateTime(notification.readAt)}`
+                      : 'Not read yet'}
+                  </p>
+
+                  <div className="btn-row">
+                    {canOpen && (
+                      <button
+                        type="button"
+                        className="btn btn--primary btn--sm"
+                        onClick={() => handleOpen(notification)}
+                        disabled={busy}
+                      >
+                        Open
+                      </button>
+                    )}
+                    {!notification.read && (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => handleMarkRead(notification)}
+                        disabled={busy}
+                      >
+                        {busy ? 'Marking…' : 'Mark as read'}
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        {pageData && pageData.totalPages > 1 && (
+          <div className="pager">
+            <span className="pager__info">
+              Page {pageData.number + 1} of {pageData.totalPages} · {pageData.totalElements}{' '}
+              notification{pageData.totalElements === 1 ? '' : 's'}
+            </span>
+            <div className="btn-row">
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                disabled={pageData.first || loading}
+                onClick={() => setPage(page - 1)}
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                disabled={pageData.last || loading}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
